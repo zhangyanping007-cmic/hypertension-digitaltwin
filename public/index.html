@@ -19,18 +19,35 @@
   }
   /* ---------- 顶部栏 ---------- */
   header{
-    display:flex; align-items:center; gap:12px; padding:10px 18px; background:var(--panel);
+    display:flex; align-items:center; gap:8px; padding:8px 14px; background:var(--panel);
     border-bottom:1px solid var(--line); flex:0 0 auto;
+    flex-wrap:wrap; row-gap:8px;      /* 空间不足时整组换行，而不是把按钮压成竖排 */
   }
-  header .logo{font-weight:700; font-size:16px; color:var(--brand); white-space:nowrap;}
+  header > *{flex:0 0 auto;}           /* 所有子元素保持自身宽度，不被压缩 */
+  header .logo{font-weight:700; font-size:15px; color:var(--brand); white-space:nowrap; line-height:1.2;}
   header .tag{
-    font-size:12px; padding:2px 8px; border-radius:999px; background:#fef3c7; color:#92400e; white-space:nowrap;
+    font-size:11.5px; padding:3px 8px; border-radius:999px; background:#fef3c7; color:#92400e; white-space:nowrap; line-height:1.2;
   }
-  header .spacer{flex:1;}
-  header select, header button{font-family:inherit;}
+  header .spacer{flex:1 1 auto; min-width:0;}
+  header select, header button{font-family:inherit; white-space:nowrap; line-height:1.2;
+    height:30px; font-size:12px; padding:0 8px; border-radius:8px;}
+  header select{max-width:210px; text-overflow:ellipsis;}
+  header select#caseSelect{max-width:230px;}
+  header select#avatarSelect{max-width:168px;}
+  header .spacer + *{margin-left:0;}
+  .api-status{display:inline-flex; align-items:center; gap:6px; font-size:12px; padding:4px 10px; border-radius:999px; background:#f1f5f9; color:#64748b; white-space:nowrap; height:30px; line-height:1.2;}
+  .user-chip{display:inline-flex; align-items:center; gap:4px; height:32px; padding:0 10px 0 8px; border-radius:999px; white-space:nowrap;
+    font-size:12.5px; color:#334155; background:#f1f5f9; border:1px solid var(--line); cursor:pointer; user-select:none;
+    transition:border-color .15s, background .15s;}
+  .user-chip:hover{border-color:var(--brand); background:#eef7fb;}
+  .user-chip .avatar-dot{width:20px; height:20px; border-radius:50%; background:var(--brand); color:#fff; font-size:11px; font-weight:700;
+    display:inline-flex; align-items:center; justify-content:center; flex:0 0 auto;}
+  @media (max-width: 1180px){
+    header .logo{font-size:14px;}
+    header select{max-width:160px;}
+  }
   .ghost{border:1px solid var(--line); background:#fff; color:var(--ink); border-radius:10px; padding:6px 10px; font-size:13px; cursor:pointer;}
   .ghost:hover{border-color:var(--brand); color:var(--brand);}
-  .api-status{display:inline-flex; align-items:center; gap:6px; font-size:12px; padding:4px 10px; border-radius:999px; background:#f1f5f9; color:#64748b; white-space:nowrap;}
   .api-status .dot{width:8px; height:8px; border-radius:50%; background:#94a3b8;}
   .api-status.on{background:#dcfce7; color:#166534;}
   .api-status.on .dot{background:#16a34a;}
@@ -196,9 +213,12 @@
 <body>
 <div id="globalErr" style="display:none;background:#fee2e2;color:#991b1b;padding:6px 14px;font-size:12px;"></div>
 <header>
-  <span class="logo">高血压模拟病人 · 数字人智能体</span>
+  <span class="logo">模拟病人 · 数字人智能体</span>
   <span class="tag">教学模拟 · 非临床诊疗</span>
-  <select id="caseSelect" class="ghost" title="切换病例难度">
+  <select id="moduleSelect" class="ghost" title="选择药理模块">
+    <option value="htn">高血压专区（原版）</option>
+  </select>
+  <select id="caseSelect" class="ghost" title="切换病例">
     <option value="basic">基础版 · 单纯原发性高血压</option>
     <option value="advanced">进阶版 · 合并高血脂/动脉硬化</option>
     <option value="severe">高阶版 · 顽固性高血压伴轻度心衰</option>
@@ -214,9 +234,11 @@
   <span class="api-status" id="apiStatus" title="">
     <span class="dot" id="apiDot"></span><span id="apiStatusText">本地规则模式</span>
   </span>
+  <span class="user-chip" id="userChip" title="当前登录用户 · 点击查看/修改个人信息" style="display:none;" role="button" tabindex="0"><span class="avatar-dot" id="userAvatarDot">用</span><span id="userName">-</span></span>
   <button class="ghost" id="btnReview" title="实训复盘报告">📋 实训复盘</button>
   <button class="ghost" id="btnReset">重新开始</button>
   <button class="ghost" id="btnSettings">API 设置</button>
+  <button class="ghost" id="btnLogout" title="退出登录（单点登出）">退出</button>
 </header>
 <div id="stageBar" class="stage-bar" style="display:none;"></div>
 
@@ -398,6 +420,7 @@
   </div>
 </div>
 
+<script src="cases-pharma.js"></script>
 <script>
 /* =========================================================
    1. 病例数据（可在教师后台扩展，本期内置三套）
@@ -640,6 +663,30 @@ const CASES = {
 };
 
 /* =========================================================
+   2.0 五大药理模块案例库（来源：病例库文档）
+   - 原高血压 5 个案例归入「高血压专区（原版）」模块
+   - CASES_PHARMA 由 cases-pharma.js 提供
+   ========================================================= */
+const MODULE_HTN = { id: "htn", name: "高血压专区（原版）", short: "高血压", icon: "🩺" };
+const PHARMA_MODULE_LIST = (typeof PHARMA_MODULES !== "undefined") ? [MODULE_HTN].concat(PHARMA_MODULES) : [MODULE_HTN];
+const PHARMA_CASES = (typeof CASES_PHARMA !== "undefined") ? CASES_PHARMA : {};
+
+/* 所有案例合并（原 CASES + 药理学模块）；key 为案例 id */
+const ALL_CASES = Object.assign({}, CASES, PHARMA_CASES);
+
+/* 每个模块下的案例列表（按原 CASES 顺序 / 药理学模块顺序） */
+function casesOfModule(moduleId){
+  if (moduleId === "htn") return Object.keys(CASES);
+  return Object.keys(PHARMA_CASES).filter(k => PHARMA_CASES[k].module === moduleId);
+}
+/* 案例所属模块 id */
+function moduleOfCase(caseId){
+  const c = ALL_CASES[caseId];
+  if (!c) return "htn";
+  return c.module || "htn";
+}
+
+/* =========================================================
    2. 药物知识库（规则引擎用）
    ========================================================= */
 const DRUG_DB = {
@@ -798,6 +845,139 @@ const DRUG_DB = {
 };
 
 /* =========================================================
+   2.1 五大药理模块 · 药物知识库扩展（DRUG_DB 追加）
+   字段与高血压药物一致：class / doseRange / freqRange / maxDoseDay / notes /
+   guideline / usage / adverse / contraind
+   ========================================================= */
+Object.assign(DRUG_DB, {
+  /* ---- 心血管 ---- */
+  "奥美拉唑": {
+    class: "PPI 质子泵抑制剂", doseRange: [20, 40], freqRange: [1, 2], maxDoseDay: 80,
+    notes: "质子泵抑制剂，用于抗栓治疗时胃黏膜保护",
+    guideline: "《急性冠脉综合征抗栓治疗合并消化道出血防治共识》：PCI 术后双联抗血小板患者合并消化道出血风险者，应加用 PPI 护胃，首选奥美拉唑。",
+    usage: "20mg 每日 1 次（晨服），或 20-40mg 每日 2 次。",
+    adverse: "头痛、腹泻、腹胀，长期用或影响氯吡格雷代谢。",
+    contraind: "对本品过敏者禁用。"
+  },
+  "达格列净": {
+    class: "SGLT2 抑制剂", doseRange: [5, 10], freqRange: [1, 1], maxDoseDay: 10,
+    notes: "SGLT2 抑制剂，心衰四联基石药物之一，可致尿路/生殖道感染",
+    guideline: "《心衰诊疗指南（2024）》：HFrEF 四类基石药物之一；《ADA 糖尿病诊疗标准》推荐合并 CKD/心衰的 2 型糖尿病优先选用 SGLT2i。",
+    usage: "10mg 每日 1 次，晨服，不限进餐；注意会阴清洁、多饮水。",
+    adverse: "尿路感染、生殖道真菌感染、体液不足、血容量下降。",
+    contraind: "1 型糖尿病、酮症酸中毒、eGFR 过低时慎用/禁用。"
+  },
+  "拉贝洛尔": {
+    class: "α/β 受体阻滞剂", doseRange: [100, 200], freqRange: [2, 3], maxDoseDay: 600,
+    notes: "妊娠期高血压常用，α/β 受体阻滞剂",
+    guideline: "《妊娠期高血压疾病诊治指南（2020）》：妊娠期降压可选拉贝洛尔、硝苯地平；禁用 ACEI/ARB。",
+    usage: "100-200mg 每日 2-3 次，静脉/口服均可，按血压调整。",
+    adverse: "体位性低血压、乏力、心动过缓。",
+    contraind: "哮喘、严重心动过缓、房室传导阻滞者禁用。"
+  },
+  "硫酸镁": {
+    class: "解痉药", doseRange: [2.5, 5], freqRange: [1, 4], maxDoseDay: 20,
+    notes: "子痫前期/子痫解痉一线药物（静脉/肌注）",
+    guideline: "《妊娠期高血压疾病诊治指南（2020）》：硫酸镁是子痫前期预防抽搐和子痫解痉的首选。",
+    usage: "负荷量 4-5g 静滴，维持 1-2g/h，监测膝反射、呼吸、尿量。",
+    adverse: "膝反射消失、呼吸抑制、尿量减少、低血压。",
+    contraind: "肾功能不全、房室传导阻滞者慎用/禁用。"
+  },
+  /* ---- 中枢神经 ---- */
+  "舍曲林": {
+    class: "SSRI 抗抑郁药", doseRange: [50, 200], freqRange: [1, 1], maxDoseDay: 200,
+    notes: "SSRI，抗抑郁一线，起效常需 2-4 周，初期可有恶心",
+    guideline: "《中国抑郁障碍防治指南》：SSRI 为一线抗抑郁药，足量足疗程（4-8 周）评估疗效，不可频繁换药。",
+    usage: "起始 50mg 每日 1 次，可逐渐滴定至 100-200mg。",
+    adverse: "恶心、腹泻、失眠、性功能障碍、初期焦虑。",
+    contraind: "与 MAOI 联用禁用；慎与影响 5-HT 药物合用。"
+  },
+  "吗啡": {
+    class: "阿片类镇痛药", doseRange: [10, 60], freqRange: [2, 2], maxDoseDay: 400,
+    notes: "癌痛三阶梯第三阶梯，需滴定，便秘需预防性缓泻剂",
+    guideline: "《癌痛诊疗规范》：中重度癌痛首选阿片类，按阶梯、按时口服、个体化滴定；阿片类药物成瘾率极低。",
+    usage: "缓释片 10-60mg 每 12 小时 1 次，滴定至疼痛控制；联合缓泻剂预防便秘。",
+    adverse: "便秘、嗜睡、呼吸抑制、恶心呕吐。",
+    contraind: "呼吸抑制、麻痹性肠梗阻者禁用。"
+  },
+  "羟考酮": {
+    class: "阿片类镇痛药", doseRange: [5, 40], freqRange: [2, 2], maxDoseDay: 200,
+    notes: "阿片类镇痛药，可用于癌痛阿片轮换",
+    guideline: "《癌痛诊疗规范》：阿片轮换可选用羟考酮缓释片。",
+    usage: "5-40mg 每 12 小时 1 次。",
+    adverse: "便秘、嗜睡、恶心。",
+    contraind: "呼吸抑制、麻痹性肠梗阻者禁用。"
+  },
+  "乳果糖": {
+    class: "缓泻剂", doseRange: [10, 30], freqRange: [1, 2], maxDoseDay: 60,
+    notes: "渗透性缓泻剂，阿片相关便秘预防用药",
+    guideline: "《癌痛诊疗规范》：阿片类药物开始使用时即应预防性加用缓泻剂。",
+    usage: "10-30mL 每日 1-2 次。",
+    adverse: "腹胀、腹泻、腹痛。",
+    contraind: "肠梗阻者禁用。"
+  },
+  /* ---- 呼吸 ---- */
+  "布地奈德福莫特罗": {
+    class: "ICS/LABA 复方", doseRange: [1, 2], freqRange: [2, 2], maxDoseDay: 4,
+    notes: "吸入糖皮质激素+长效 β2 激动剂，哮喘控制药物",
+    guideline: "《GINA 全球哮喘防治创议》：哮喘长期控制的基石是 ICS，阶梯治疗首选 ICS-LABA。",
+    usage: "每次 1-2 吸，每日 2 次；吸后漱口。",
+    adverse: "声嘶、口咽念珠菌感染、震颤、心悸。",
+    contraind: "对本品过敏者禁用；急性发作时不能替代急救药。"
+  },
+  "沙丁胺醇": {
+    class: "短效 β2 激动剂", doseRange: [1, 2], freqRange: [1, 4], maxDoseDay: 8,
+    notes: "短效 β2 激动剂，仅用于缓解症状（急救药），不能长期单用",
+    guideline: "《GINA》：短效 β2 激动剂（SABA）仅作为缓解症状，过度使用提示哮喘控制不佳，需加用 ICS。",
+    usage: "发作时吸入 1-2 吸，每日按需，不宜长期单独过度使用。",
+    adverse: "心悸、骨骼肌震颤、低血钾。",
+    contraind: "对本品过敏者禁用。"
+  },
+  /* ---- 内分泌 ---- */
+  "二甲双胍": {
+    class: "双胍类降糖药", doseRange: [0.5, 1], freqRange: [2, 3], maxDoseDay: 2550,
+    notes: "2 型糖尿病一线用药，eGFR<30 禁用，eGFR<45 减量",
+    guideline: "《中国 2 型糖尿病防治指南》：二甲双胍为 T2DM 一线基础用药，如无禁忌应全程使用。",
+    usage: "0.5-1g 每日 2-3 次，随餐服用；eGFR 30-45 时减量。",
+    adverse: "胃肠道反应、腹泻、维生素 B12 缺乏、乳酸酸中毒（罕见）。",
+    contraind: "eGFR<30、严重感染、缺氧、酮症酸中毒者禁用。"
+  },
+  "格列美脲": {
+    class: "磺脲类促泌剂", doseRange: [1, 4], freqRange: [1, 1], maxDoseDay: 6,
+    notes: "磺脲类促泌剂，低血糖风险高，CKD 患者慎用",
+    guideline: "《中国 2 型糖尿病防治指南》：磺脲类低血糖风险较高，老年人、CKD 患者应慎用或换用低血糖风险低的药物。",
+    usage: "1-4mg 每日 1 次，早餐前服。",
+    adverse: "低血糖、体重增加、皮疹。",
+    contraind: "1 型糖尿病、严重肾功能不全、磺胺过敏者禁用。"
+  },
+  /* ---- 抗肿瘤 ---- */
+  "吉非替尼": {
+    class: "一代 EGFR-TKI", doseRange: [250, 250], freqRange: [1, 1], maxDoseDay: 250,
+    notes: "一代 EGFR-TKI，适用于 EGFR 敏感突变 NSCLC；T790M 耐药后需换三代",
+    guideline: "《CSCO 非小细胞肺癌诊疗指南》：EGFR-TKI 进展后需再活检检测 T790M，阳性者换用三代 TKI。",
+    usage: "250mg 每日 1 次，空腹或饭后服。",
+    adverse: "皮疹、腹泻、肝酶升高、间质性肺炎（少见）。",
+    contraind: "对本品过敏者禁用。"
+  },
+  "奥希替尼": {
+    class: "三代 EGFR-TKI", doseRange: [80, 80], freqRange: [1, 1], maxDoseDay: 80,
+    notes: "三代 EGFR-TKI，对 EGFR-T790M 突变有效",
+    guideline: "《CSCO 非小细胞肺癌诊疗指南》：T790M 突变的 NSCLC 推荐奥希替尼。",
+    usage: "80mg 每日 1 次。",
+    adverse: "腹泻、皮疹、甲周炎、QT 延长、间质性肺炎。",
+    contraind: "对本品过敏者禁用。"
+  },
+  "泼尼松": {
+    class: "糖皮质激素", doseRange: [10, 60], freqRange: [1, 2], maxDoseDay: 120,
+    notes: "糖皮质激素，免疫相关不良反应（irAE）一线治疗；需注意血糖、感染、骨质疏松",
+    guideline: "《免疫检查点抑制剂相关不良反应管理指南》：≥3 级免疫性肺炎需暂停免疫治疗并起始激素治疗（1-2mg/kg/日）。",
+    usage: "起始 1-2mg/kg/日（常用 40-60mg），按反应逐渐减量。",
+    adverse: "血糖升高、感染、骨质疏松、消化道溃疡、失眠。",
+    contraind: "活动性严重感染者慎用；不可骤停。"
+  }
+});
+
+/* =========================================================
    3. 应用状态
    ========================================================= */
 const state = {
@@ -913,7 +1093,8 @@ function renderVitals(){
   const g = gradeFromBP(state.bp);
   $("bpValue").textContent = fmtBP(state.bp);
   $("bpValue").className = "bp " + g.cls;
-  $("bpGrade").textContent = g.text;
+  // 药理学模块病例用病例自身的「病情/诊断」标签；高血压专区用血压分级
+  $("bpGrade").textContent = (c.module && c.grade) ? c.grade : g.text;
   $("hrValue").textContent = state.hr + " 次/分";
   $("tempValue").textContent = c.temp + " ℃";
   $("pmhValue").textContent = c.pmh;
@@ -970,8 +1151,58 @@ function renderVitals(){
 /* =========================================================
    7. 病例切换 / 初始化
    ========================================================= */
+/* 患者形象下拉的选项文案：统一显示为「当前病例姓名 · 性别 · 年龄岁」，
+   保持与左侧数字人信息、顶部病例下拉一致（不再写死「张建国 58岁」）。 */
+function syncAvatarSelectLabels(c){
+  const sel = $("avatarSelect");
+  if (!sel) return;
+  const name = (c && c.name) || "患者";
+  const gender = (c && c.gender) || "";
+  const age = (c && c.age) ? (c.age + "岁") : "";
+  const label = name + " · " + gender + " · " + age;
+  Array.prototype.forEach.call(sel.options, (o) => {
+    o.textContent = label;
+  });
+}
+
+/* 按病例刷新「开具用药方案」中的药物名称下拉：
+   - 药理学模块病例：显示该病例的候选药物（drugOptions，含正确药与干扰药）
+   - 高血压专区：恢复原下拉（保留原高血压药物选项） */
+let _defaultDrugOptionsHtml = null;
+function syncDrugOptions(c){
+  const sel = $("drugName");
+  if (!sel) return;
+  if (_defaultDrugOptionsHtml === null){
+    _defaultDrugOptionsHtml = sel.innerHTML; // 首次备份默认（高血压药物）选项
+  }
+  const list = c && c.drugOptions;
+  if (!c || !c.module || c.module === "htn" || !Array.isArray(list) || !list.length){
+    // 高血压专区：恢复默认选项
+    if (sel.dataset.mode !== "default"){
+      sel.innerHTML = _defaultDrugOptionsHtml;
+      sel.dataset.mode = "default";
+    }
+    return;
+  }
+  if (sel.dataset.mode === (c.module || "")) return; // 同模块已设置过，避免重复重建
+  sel.innerHTML = "";
+  const ph = document.createElement("option");
+  ph.value = "";
+  ph.textContent = "请选择药物";
+  sel.appendChild(ph);
+  list.forEach(drug => {
+    const opt = document.createElement("option");
+    opt.value = drug;
+    const info = DRUG_DB[drug];
+    opt.textContent = drug + (info && info.class ? "（" + info.class + "）" : "");
+    sel.appendChild(opt);
+  });
+  sel.value = "";
+  sel.dataset.mode = c.module;
+}
+
 function loadCase(caseId){
-  const c = CASES[caseId];
+  const c = ALL_CASES[caseId];
   state.caseId = caseId;
   state.caseData = c;
   state.bp = c.bp0.slice();
@@ -995,6 +1226,10 @@ function loadCase(caseId){
   // 切换形象
   applyAvatar(c.avatar);
   $("avatarSelect").value = c.avatar;
+  // 让「患者形象」下拉的文案跟随当前病例的姓名/性别/年龄（避免与左侧数字人信息不一致）
+  syncAvatarSelectLabels(c);
+  // 按病例刷新「药物名称」下拉（药理学模块用药物列表；高血压专区恢复原有选项）
+  syncDrugOptions(c);
 
   // 清屏
   chatList.innerHTML = "";
@@ -1043,6 +1278,8 @@ function applyStage(idx, silent){
   // 清空输入框/点评
   $("verdict").style.display = "none";
   try { $("avatarSelect").value = c.avatar; } catch(e){}
+  // 阶段年龄可能变化（如 58→60），同步形象下拉文案
+  try { syncAvatarSelectLabels(c); } catch(e){}
   // 输出阶段主诉
   addMessage("patient", st.intro, true);
   if (!silent){
@@ -1098,30 +1335,66 @@ let ttsChunks = [];
 let ttsIndex = 0;
 let ttsCancelled = false;
 
-/* 明确列出的中文音色：按性别归类（Chrome / Edge / Windows SAPI 常见名称） */
-const MALE_VOICE_KEYS = /yunxi|yunyang|yunjian|yunye|kangkang|yunjie|yunhao|cheng|liang|zhiwei|zhikang|yunfeng|male|男|man\b|boy/i;
-const FEMALE_VOICE_KEYS = /xiaoxiao|xiaoyi|huihui|yaoyao|tingting|ting\b|mei|xiaohan|xiaoyan|xiaomeng|xiaoxuan|xiaozhen|female|女|girl/i;
+/* 明确列出的音色：按性别归类（Chrome / Edge / Windows SAPI 常见名称） */
+const MALE_VOICE_KEYS = /yunxi|yunyang|yunjian|yunye|kangkang|yunjie|yunhao|cheng|liang|zhiwei|zhikang|yunfeng|yunsi|male|男|man\b|boy|guy|david|mark|ryan|alex|daniel/i;
+const FEMALE_VOICE_KEYS = /xiaoxiao|xiaoyi|huihui|yaoyao|tingting|ting\b|mei|xiaohan|xiaoyan|xiaomeng|xiaoxuan|xiaozhen|female|女|girl|aria|jenny|samantha|zira|michelle|susan/i;
+
+/* 选中语音识别语言 → 播报（TTS）使用的语言与音色筛选 */
+function ttsLangOf(){
+  const l = state.asrLang || "zh-CN";
+  if (l === "zh-HK") return { lang: "zh-HK", match: (v) => /zh[-_](HK|Hant)|yue|hk|粤语|粤|hong\s*kong/i.test((v.lang || "") + " " + (v.name || "")), fallback: "zh-CN" };
+  if (l === "en-US") return { lang: "en-US", match: (v) => /^en/i.test(v.lang || "") || /english|en[-_]US/i.test(v.name || ""), fallback: "en-GB" };
+  return { lang: "zh-CN", match: (v) => /zh[-_](CN|Hans)|chinese|中文/i.test((v.lang || "") + " " + (v.name || "")), fallback: "zh-CN" };
+}
+
+/* 音色缓存：同一「语言 + 性别」组合必须始终选中同一个音色，避免每次播报音色跳变 */
+let _voiceCache = {};
+let _voiceLastListKey = "";
+
+function voiceListKey(voices){
+  // 用音色名称+语言拼一个签名，检测 voices 列表是否变化（异步加载前后）
+  return (voices || []).map(v => (v.name || "") + "|" + (v.lang || "")).join(";");
+}
 
 function pickVoice(){
   const voices = window.speechSynthesis ? window.speechSynthesis.getVoices() : [];
   const c = state.caseData || CASES.basic;
   const preferMale = c.gender === "男";
-  // 只取中文音色（zh-CN / zh_CN / Chinese / 中文）
-  const zh = voices.filter(v => /zh[-_](CN|Hans)|chinese|中文/i.test(v.lang || "") || /zh[-_](CN|Hans)/i.test(v.name || ""));
-  const pool = zh.length ? zh : voices.filter(v => /^zh/i.test(v.lang || ""));
+  const tl = ttsLangOf();
+  const key = tl.lang + "|" + (preferMale ? "M" : "F");
+  // voices 列表变化（首次异步加载）时清空缓存
+  const listKey = voiceListKey(voices);
+  if (listKey !== _voiceLastListKey){ _voiceLastListKey = listKey; _voiceCache = {}; }
+  if (_voiceCache[key]) return _voiceCache[key];
+
+  let pool = voices.filter(v => tl.match(v));
+  // 粤语无专用音色 → 退回中文普通话音色
+  if (!pool.length && tl.lang === "zh-HK") pool = voices.filter(v => /zh[-_](CN|Hans)|chinese|中文/i.test((v.lang || "") + " " + (v.name || "")));
+  // 英文 / 中文仍无 → 按语言前缀兜底
+  if (!pool.length) pool = voices.filter(v => (v.lang || "").toLowerCase().startsWith(tl.fallback.slice(0, 2)));
+  if (!pool.length) pool = voices.slice();
+  // 确定性排序：按名称排序，避免 getVoices() 返回顺序波动导致选到不同音色
+  pool = pool.slice().sort((a, b) => String(a.name || "").localeCompare(String(b.name || "")));
   // 明确的性别归类
   const isMale = v => MALE_VOICE_KEYS.test(v.name || "") && !FEMALE_VOICE_KEYS.test(v.name || "");
   const isFemale = v => FEMALE_VOICE_KEYS.test(v.name || "") && !MALE_VOICE_KEYS.test(v.name || "");
   const byGender = pool.filter(v => preferMale ? isMale(v) : isFemale(v));
   // 优先“自然/Online”音色（Edge/Chrome 在线音色质量更高）
   const natural = byGender.filter(v => /natural|online|premium|enhanced/i.test(v.name || ""));
-  return natural[0] || byGender[0] || pool[0] || voices[0] || null;
+  const picked = natural[0] || byGender[0] || pool[0] || voices[0] || null;
+  _voiceCache[key] = picked;   // 缓存，后续每次播报都用同一个音色
+  return picked;
 }
 
 function splitSentences(text){
   return (text.match(/[^。！？!?；;\n]+[。！？!?；;]?/g) || [text]).filter(s => s.trim().length);
 }
 
+/* 语音输出：
+   旧实现按「。！？；」切成多段逐段播报，每段 utterance 之间浏览器会插入数百毫秒静默，
+   导致句号处“卡顿”、整体语速显得很慢。
+   现改为整段一次播报，由浏览器语音引擎自身处理标点停顿（正常语速）。
+   仅当文本超长（>4000 字符，个别引擎会截断）时才按句切成少量大段兜底。 */
 function speak(text){
   return new Promise((resolve) => {
     try {
@@ -1129,9 +1402,11 @@ function speak(text){
         resolve();
         return;
       }
+      const full = String(text == null ? "" : text).trim();
+      if (!full){ resolve(); return; }
       window.speechSynthesis.cancel();
-      const chunks = splitSentences(text);
-      if (!chunks.length){ resolve(); return; }
+      // 太长才做分段兜底：每段尽量凑成 ~1500 字符的大段，避免频繁段间停顿
+      const chunks = full.length > 4000 ? packChunks(splitSentences(full), 1500) : [full];
       ttsChunks = chunks;
       ttsIndex = 0;
       ttsCancelled = false;
@@ -1148,7 +1423,7 @@ function speak(text){
             return;
           }
           const u = new SpeechSynthesisUtterance(ttsChunks[ttsIndex]);
-          u.lang = "zh-CN";
+          u.lang = ttsLangOf().lang;
           u.rate = state.rate;
           u.volume = state.volume;
           if (voice) u.voice = voice;
@@ -1173,6 +1448,19 @@ function speak(text){
       resolve();
     }
   });
+}
+
+/* 把句子数组合并成若干“大段”（每段不超过 maxLen 字符），减少段间停顿 */
+function packChunks(sentences, maxLen){
+  const out = [];
+  let cur = "";
+  (sentences || []).forEach((s) => {
+    if (!s) return;
+    if (cur && (cur.length + s.length) > maxLen){ out.push(cur); cur = s; }
+    else cur += s;
+  });
+  if (cur) out.push(cur);
+  return out;
 }
 
 function stopSpeak(){
@@ -1216,13 +1504,21 @@ function setStreamingText(div, text){
    ========================================================= */
 function buildSystemPrompt(){
   const c = state.caseData;
+  const curLang = state.asrLang || "zh-CN";
+  const langHint = curLang === "en-US" ? "\n【语言】当前用户使用英文提问，请用英文回答（可保留必要的医学缩写）。"
+    : (curLang === "zh-HK" ? "\n【语言】当前用户使用粤语提问，请用粤语口语（繁体字/粤语表达亦可）简洁回答。" : "");
   const labText = (c.lab || []).map(item => `${item[0]}：${item[1]}`).join("；");
   const st = currentStage();
   const stageBlock = st ? `【当前诊疗阶段】${st.name}
 当前阶段用药/处置：${(st.meds || []).join("；")}。
 患者当前主观感受/顾虑：${state.stageIndex === 0 ? "心里有很多疑问：为什么把硝苯地平换成依那普利？肾功能化验单看着挺好为什么要护肾？降压药是不是必须天天吃？" : (state.stageIndex === 1 ? "干咳难受、夜里睡不好，自己买止咳药吃了没效果，纠结要不要停药换回硝苯地平" : "担心长期吃药伤肝伤肾，看到网上说普利类药容易得肺癌，血压不高就不想吃药；最近走路就喘、晚上不能平躺、腿肿")}。
 ` : "";
-  return `你是一名高血压模拟病人，正在医院门诊接受医生的问诊。请完全代入角色，像真实患者一样和医生自然交谈。
+  const isPharma = !!(c.module && c.module !== "htn");
+  const diseaseDesc = isPharma ? (c.course || c.grade || "身体不适") : "高血压";
+  const roleLine = isPharma
+    ? `你是一名模拟病人（${c.moduleName || ""}病例），诊断/病情：${diseaseDesc}，正在医院门诊接受医生的问诊。请完全代入角色，像真实患者一样和医生自然交谈。`
+    : `你是一名高血压模拟病人，正在医院门诊接受医生的问诊。请完全代入角色，像真实患者一样和医生自然交谈。`;
+  return roleLine + `
 ${stageBlock}
 
 【你是谁】
@@ -1245,8 +1541,8 @@ ${state.symptoms.length ? state.symptoms.join("、") : "目前没有明显不舒
 3. 医生没问到的，也可以主动补充"另外我还想跟您说……"。
 4. 医生问到化验指标时，你就把自己"报告单上的数字"报出来，例如"报告上写总胆固醇 6.1，低密度脂蛋白 3.8，医生您帮我看看高不高"；记不清的就说"记不太清了，报告我带来给您看"。
 5. 严格记住此前对话：医生问过什么、你答过什么，不要重复回答、不要前后矛盾。
-6. 只谈高血压、症状、病史、用药、生活方式的问题；无关闲聊礼貌婉拒："我现在主要是身体不舒服，想咨询血压相关的问题。"
-7. 不要主动下诊断、不要主动开药，把判断留给医生；但可以表达自己的担心，如"我听说这药伤肝，是真的吗"。`;
+6. 只谈本病例相关的病情、症状、病史、用药、生活方式的问题；无关闲聊礼貌婉拒："我现在主要是身体不舒服，想咨询医生病情相关的问题。"
+7. 不要主动下诊断、不要主动开药，把判断留给医生；但可以表达自己的担心，如"我听说这药伤肝，是真的吗"。` + langHint;
 }
 
 /* 组装发给大模型的多轮 messages 数组（标准 OpenAI 角色结构） */
@@ -1309,7 +1605,7 @@ function localFallbackReply(question){
     [/头晕|头痛|头疼|症状|怎么个晕|怎么疼/, `${c.detail || c.symptoms.join("、")}。`],
     [/吃什么药|用药|之前.*药|吃过.*药/, `${c.medhx}。`],
     [/过敏|禁忌/, c.allergy === "无药物过敏" ? "没有药物过敏史。" : c.allergy + "。"],
-    [/血压|多少|数值/, `最近量的是 ${state.bp[0]} 到 ${state.bp[1]} 左右，医生说是${c.grade}。`],
+    [/血压|多少|数值/, (c.module && c.module !== "htn") ? `最近量血压是 ${state.bp[0]}/${state.bp[1]} mmHg 左右，我这个情况医生说是${c.grade}。` : `最近量的是 ${state.bp[0]} 到 ${state.bp[1]} 左右，医生说是${c.grade}。`],
     [/身高|体重|胖/, `我身高${c.height}公分，体重${c.weight}公斤。`],
     [/烟|酒|抽烟|喝酒/, /烟/.test(c.lifestyle) || /酒/.test(c.lifestyle) ? "平时有抽烟喝酒的习惯，戒不太掉。" : "烟酒都不太沾。"],
     [/熬夜|口味|运动|生活|吃/, `${c.lifestyle}。`],
@@ -1321,12 +1617,14 @@ function localFallbackReply(question){
   for (const [re, ans] of rules){
     if (re.test(q)) return ans.replace(/。+$/, "。");
   }
-  // 命中高血压问诊相关关键词则视为有效问诊
+  // 命中问诊相关关键词则视为有效问诊
   if (/血压|降压|药|头晕|头痛|头疼|心慌|胸闷|过敏|病史|症状|治疗|怎么|多久|身高|体重|饮食|运动|睡眠|熬夜|抽烟|喝酒|复查|化验|检查/.test(q)){
-    return "医生，我不太懂您说的，我就是早上起来头晕、血压高，您看看该怎么治？";
+    return c.module && c.module !== "htn"
+      ? "医生，我不太懂您说的，我就是身体不太舒服，您看看该怎么治？"
+      : "医生，我不太懂您说的，我就是早上起来头晕、血压高，您看看该怎么治？";
   }
   // 其余视为无关闲聊
-  return "我现在主要是身体不舒服，想咨询血压相关的问题。";
+  return "我现在主要是身体不舒服，想咨询医生病情相关的问题。";
 }
 
 /* 前端不再持有任何密钥：所有大模型请求走同源后端代理 */
@@ -1380,12 +1678,14 @@ async function llmReply(question, onDelta){
     const res = await fetch("/api/chat", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
+      credentials: "same-origin",
       body: JSON.stringify({
         messages: buildMessages(question),
         temperature: 0.85,
         max_tokens: 600
       })
     });
+    if (res.status === 401) { location.href = "/login"; }
     if (!res.ok){
       const t = await res.text().catch(() => "");
       let detail = "";
@@ -1438,6 +1738,15 @@ async function llmReply(question, onDelta){
 function _validateMedicationCore(med){
   // med: {drug, dose(mg), freq, course}
   const c = state.caseData;
+  // 药理学模块病例（非高血压）：正确用药以 c.correct 为准，文案按病例通用化
+  const isPharmaCase = !!(c.module && c.module !== "htn");
+  const okGood = () => {
+    const correctDrug = isPharmaCase && c.correct ? c.correct.drug : null;
+    if (isPharmaCase && correctDrug && med.drug !== correctDrug){
+      return false; // 不是本病例推荐的药 → 不判"正确"
+    }
+    return true;
+  };
   const drug = med.drug;
   const info = DRUG_DB[drug];
   const dose = med.dose;
@@ -1583,10 +1892,23 @@ function _validateMedicationCore(med){
   }
 
   // 10) 正确用药
+  if (isPharmaCase && c.correct && med.drug !== c.correct.drug){
+    result.level = "warn";
+    result.title = "方案待调整（非本病例推荐药物）";
+    result.reason = `【${drug}】剂量本身在常规范围内，但并非本病例当前最适宜的用药选择；患者症状改善不明显，建议结合病情重新评估用药方案。`;
+    result.newBP = state.bp.slice();
+    result.newSymptoms = state.symptoms.slice();
+    result.newStatus = "dizzy";
+    return result;
+  }
   result.level = "good";
   result.title = "用药方案正确";
-  result.reason = `【${drug}】${dose}${med.unit} 每日 ${freq} 次，疗程 ${courseLabel(course)}，符合指南推荐；服药 ${courseLabel(course)}后头晕、头痛明显缓解，复测血压恢复至正常范围，身体无不适。`;
-  result.newBP = [118, 76];
+  if (isPharmaCase){
+    result.reason = `【${drug}】${dose}${med.unit} 每日 ${freq} 次，疗程 ${courseLabel(course)}，符合指南推荐；服药 ${courseLabel(course)}后患者症状明显改善，病情趋于稳定，未诉明显不适。`;
+  } else {
+    result.reason = `【${drug}】${dose}${med.unit} 每日 ${freq} 次，疗程 ${courseLabel(course)}，符合指南推荐；服药 ${courseLabel(course)}后头晕、头痛明显缓解，复测血压恢复至正常范围，身体无不适。`;
+  }
+  result.newBP = isPharmaCase ? state.bp.slice() : [118, 76];
   result.newHR = state.hr;
   result.newSymptoms = [];
   result.newStatus = "better";
@@ -2096,7 +2418,9 @@ function buildMedSystemPrompt(med, res){
   const c = state.caseData;
   const r = res.review || {};
   const issueText = (r.issues || []).map(i => i.tag + "：" + i.text).join("；");
-  return `你也是一名高血压模拟病人"${c.name}"（${c.gender}，${c.age}岁）。
+  const isPharma = !!(c.module && c.module !== "htn");
+  const roleWord = isPharma ? ("模拟病人（" + (c.moduleName || "药理") + "病例，" + (c.course || "") + "）") : "高血压模拟病人";
+  return `你是一名${roleWord}"${c.name}"（${c.gender}，${c.age}岁）。
 
 【病例基线】
 ${c.course}；既往史：${c.pmh}；并发症：${c.comorb}；过敏史：${c.allergy}；用药史：${c.medhx}；生活习惯：${c.lifestyle}。
@@ -2367,9 +2691,11 @@ function saveSettings(){
   try {
     localStorage.setItem("hbp_settings", JSON.stringify({ asrLang: state.asrLang }));
   } catch(e){}
+  // 让正在运行的识别器立即使用新语言
+  if (state.rec){ try { state.rec.lang = state.asrLang; } catch(e){} }
   updateApiHint();
   testLLMConnection();
-  toast("设置已保存");
+  toast("设置已保存（" + ($("asrLang").options[$("asrLang").selectedIndex] || {}).text + "）");
 }
 function updateApiHint(){
   const el = $("apiStatusHint");
@@ -2417,6 +2743,62 @@ $("chatInput").addEventListener("keydown", (e) => {
 $("btnMic").onclick = () => toggleMic();
 $("btnSubmitMed").onclick = submitMedication;
 
+/* ===== 五大药理模块：下拉初始化与联动 ===== */
+function initModuleSelect(){
+  const sel = $("moduleSelect");
+  if (!sel) return;
+  const cur = sel.value || "htn";
+  sel.innerHTML = "";
+  PHARMA_MODULE_LIST.forEach(m => {
+    const opt = document.createElement("option");
+    opt.value = m.id;
+    opt.textContent = (m.icon ? m.icon + " " : "") + m.name;
+    sel.appendChild(opt);
+  });
+  sel.value = PHARMA_MODULE_LIST.some(m => m.id === cur) ? cur : "htn";
+}
+function fillCaseSelect(moduleId){
+  const sel = $("caseSelect");
+  if (!sel) return;
+  const ids = casesOfModule(moduleId);
+  sel.innerHTML = "";
+  ids.forEach(id => {
+    const c = ALL_CASES[id];
+    if (!c) return;
+    const opt = document.createElement("option");
+    opt.value = id;
+    // 药理学模块的案例显示「案例名 · 病人姓名 · 性别年龄」
+    if (c.module){
+      opt.textContent = c.course ? (c.course.length > 22 ? c.course.slice(0, 22) + "…" : c.course) + " · " + c.name + " " + c.gender + c.age + "岁" : (c.name + " · " + c.gender + " " + c.age + "岁");
+    } else {
+      // 原高血压案例：使用原有文案
+      const labelMap = {
+        basic: "基础版 · 单纯原发性高血压",
+        advanced: "进阶版 · 合并高血脂/动脉硬化",
+        severe: "高阶版 · 顽固性高血压伴轻度心衰",
+        teaching_a: "教学案例A（三段式）· 高血压+糖尿病肾病·连续用药",
+        teaching_b: "教学案例B · 高血压合并急性左心衰/Ⅲ度房室传导阻滞"
+      };
+      opt.textContent = labelMap[id] || (c.name + " · " + c.gender + " " + c.age + "岁");
+    }
+    sel.appendChild(opt);
+  });
+}
+/* 切换模块：刷新病例下拉并加载该模块第一个病例 */
+function switchModule(moduleId){
+  fillCaseSelect(moduleId);
+  const first = casesOfModule(moduleId)[0];
+  if (first) loadCase(first);
+}
+$("moduleSelect").onchange = (e) => {
+  const mid = e.target.value;
+  fillCaseSelect(mid);
+  // 用户手动选择病例再加载第一个，保持加载顺序清晰
+  const first = casesOfModule(mid)[0];
+  if (first) loadCase(first);
+  const m = PHARMA_MODULE_LIST.find(x => x.id === mid);
+  if (m) toast("已切换到「" + m.name + "」模块");
+};
 $("caseSelect").onchange = (e) => loadCase(e.target.value);
 $("avatarSelect").onchange = (e) => {
   // 仅切换形象，病例数据不变
@@ -2480,6 +2862,37 @@ $("rateRange").oninput = (e) => { state.rate = parseFloat(e.target.value); };
 $("volRange").oninput = (e) => { state.volume = parseFloat(e.target.value); };
 
 /* =========================================================
+   15.5 统一认证（UAA · OIDC 客户端）
+   ========================================================= */
+/* 查询当前登录用户；未登录（401）→ 跳转 /login 触发 UAA 单点登录 */
+function refreshAuthUser(){
+  fetch("/auth/me", { credentials: "same-origin" })
+    .then(function (r) {
+      if (r.status === 401) { location.href = "/login?next=" + encodeURIComponent(location.pathname + location.search); return null; }
+      return r.json();
+    })
+    .then(function (j) {
+      if (!j || !j.authenticated) return;
+      var chip = $("userChip"), nameEl = $("userName"), dot = $("userAvatarDot");
+      var displayName = j.name || j.username || j.sub || "用户";
+      if (chip && nameEl) {
+        nameEl.textContent = displayName;
+        if (dot) dot.textContent = String(displayName).slice(0, 1);
+        chip.style.display = "inline-flex";
+        // 点击头像/用户名 → 打开 UAA 个人中心（修改资料 / 修改密码）
+        chip.onclick = function () {
+          if (j.profileUrl) { location.href = j.profileUrl; }
+          else { toast("未配置个人中心地址"); }
+        };
+        chip.onkeydown = function (e) { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); chip.onclick(); } };
+      }
+      state.authUser = j;
+    })
+    .catch(function () { /* 网络异常不阻塞演示 */ });
+}
+$("btnLogout").onclick = function () { stopSpeak(); location.href = "/auth/logout"; };
+
+/* =========================================================
    16. 启动
    ========================================================= */
 /* 全局错误捕获：任何未处理异常都显示在顶部，便于排查（不阻断页面） */
@@ -2506,7 +2919,13 @@ safeRun("voices", function(){
   }
 });
 safeRun("loadSettings", loadSettings);
+safeRun("initModules", function(){
+  // 初始化药理模块下拉 + 默认「高血压专区（原版）」病例下拉
+  initModuleSelect();
+  fillCaseSelect("htn");
+});
 safeRun("loadCase", function(){ loadCase("basic"); });
+safeRun("auth", refreshAuthUser);
 </script>
 </body>
 </html>

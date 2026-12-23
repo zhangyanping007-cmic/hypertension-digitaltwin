@@ -293,3 +293,36 @@ set DEEPSEEK_API_KEY=sk-xxx && set PORT=3000 && node server.js
 | 行尾 | `start.bat` 用 CRLF、`start.sh` 用 LF，可跨平台拷贝 |
 | 进程退出 | 同时监听 `SIGINT`（Ctrl+C）/ `SIGTERM`（Linux 服务）/ `SIGBREAK`（Windows 关闭控制台），并强制断开长连接避免卡住 |
 | 端口被占用 | 启动时给出中文提示，可用 `PORT=3001` 换端口 |
+
+---
+
+## 九、统一认证（UAA）接入
+
+本系统已接入统一用户管理模块（UAA）作为 **OIDC 标准客户端**（PRD 5.x 模式 A）：
+
+- 未登录访问 → 302 到 UAA `/oauth2/authorize`（带 `state` + PKCE `S256`）
+- 回调 `/auth/callback`：code 换 token → **本地验签**（JWKS 缓存 1 小时，校验 `iss/aud`）→ 建本地会话
+- 退出 `GET /auth/logout` → 跳 UAA `/oauth2/logout`（带 `id_token_hint`）实现单点登出
+- 实现 `/auth/backchannel-logout` 接收 UAA 的登出通知
+
+**配置（`.env`）**：
+```env
+UAA_ENABLED=1
+UAA_ISSUER=https://localhost:4000
+UAA_CLIENT_ID=hypertension-digitaltwin
+UAA_CLIENT_SECRET=<在 UAA 管理后台注册应用时一次性获取>
+UAA_REDIRECT_URI=auto
+UAA_POST_LOGOUT_REDIRECT=auto
+```
+
+> **公网部署（IP 或域名访问）**：
+> 1. 数字人：`UAA_ISSUER` 改成浏览器实际访问 UAA 的地址（如 `https://1.2.3.4:4000`）；`UAA_REDIRECT_URI=auto`、`UAA_POST_LOGOUT_REDIRECT=auto` 会按当前请求的 Host **自动生成**回调地址（本机 localhost、公网 IP、域名都能用）。也可以写死固定地址，但必须与 UAA 注册值完全一致。
+> 2. UAA：`.env` 里设置 `UAA_EXTRA_REDIRECT_ORIGINS=https://1.2.3.4:3000,http://1.2.3.4:3000`（逗号分隔，精确到 `协议://主机:端口`），并同步把 `UAA_ISSUER` 改成公网地址。
+> 3. 重启 UAA 与数字人，启动日志出现「额外回调来源: ...」即生效。
+>
+> 注意：`UAA_REDIRECT_URI` 若写固定值，协议必须与数字人实际监听的协议一致（默认 HTTPS 3000 端口）。自动模式下无需再关心协议端口。
+> 本地自签名证书：数字人调 UAA（token/JWKS/userinfo）默认不校验证书（`UAA_TLS_VERIFY=0`）；生产设 `UAA_TLS_VERIFY=1` 并配置 `NODE_EXTRA_CA_CERTS` 指向 CA。
+
+**启动顺序**：先启动 UAA（`uaa/`，默认 4000）→ 在 UAA 管理后台「应用接入」注册本应用（应用编码 `hypertension-digitaltwin`，回调 `http://localhost:3000/auth/callback`）→ 把 client_secret 填入 `.env` → 再启动本系统。
+
+> 若设 `UAA_ENABLED=0` 可关闭统一认证（回退为免登录，仅用于本地调试）。

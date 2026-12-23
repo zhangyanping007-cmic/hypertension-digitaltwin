@@ -23,7 +23,9 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const https = require('https');
+const crypto = require('crypto');
 const { URL } = require('url');
+const UAA = require('./lib/uaa-client');
 
 /* ---------------- 加载 .env（零依赖简易解析） ---------------- */
 function loadDotEnv(file) {
@@ -57,6 +59,8 @@ const DEEPSEEK_BASE = (process.env.DEEPSEEK_BASE || 'https://api.deepseek.com').
 const DEEPSEEK_MODEL = process.env.DEEPSEEK_MODEL || 'deepseek-chat';
 const MAX_BODY = 1024 * 1024;                             // 1MB 请求体上限
 const PUBLIC_DIR = path.join(__dirname, 'public');
+/* UAA 统一认证（PRD 5.x 模式 A 标准 OIDC 客户端 + 本地验签） */
+const UAA_ENABLED = String(process.env.UAA_ENABLED || '1') !== '0';
 /* HTTPS 配置：SSL_CERT / SSL_KEY 为 PEM 证书与私钥路径（相对路径按项目根目录解析） */
 const SSL_CERT = process.env.SSL_CERT || '';
 const SSL_KEY = process.env.SSL_KEY || '';
@@ -256,17 +260,245 @@ function serveStatic(req, res) {
   });
 }
 
+/* =========================================================
+   UAA 统一认证接入（PRD 5.x：模式 A 标准 OIDC 客户端 + 本地验签）
+   ========================================================= */
+function parseCookies(header) {
+  const out = {};
+  String(header || '').split(';').forEach((p) => {
+    const i = p.indexOf('=');
+    if (i < 0) return;
+    const k = p.slice(0, i).trim();
+    if (k) out[k] = decodeURIComponent(p.slice(i + 1).trim());
+  });
+  return out;
+}
+function cookieHeader(name, value, opts) {
+  const o = opts || {};
+  let s = name + '=' + encodeURIComponent(value || '');
+  s += '; Path=' + (o.path || '/');
+  if (o.maxAge !== undefined) s += '; Max-Age=' + o.maxAge;
+  if (o.httpOnly !== false) s += '; HttpOnly';
+  if (o.secure) s += '; Secure';
+  s += '; SameSite=' + (o.sameSite || 'Lax');
+  return s;
+}
+function isSecureReq(req) { return !!(req.socket && req.socket.encrypted); }
+/* 当前请求的访问 origin（公网 IP / 域名 / localhost 都按实际 Host 自动适配） */
+function requestOrigin(req) {
+  const proto = isSecureReq(req) ? 'https' : 'http';
+  const host = (req && req.headers && req.headers.host) || ('localhost:' + PORT);
+  return proto + '://' + host;
+}
+function currentDTSession(req) {
+  const ck = parseCookies(req.headers.cookie);
+  const sid = ck[UAA.cfg.sessionCookie];
+  if (!sid) return null;
+  return UAA.getSession(sid);
+}
+function redirect(res, loc, cookies) {
+  const headers = { 'Location': loc, 'Content-Length': 0 };
+  if (cookies) headers['Set-Cookie'] = cookies;
+  res.writeHead(302, headers);
+  res.end();
+}
+function sendHtml(res, status, html) {
+  const body = String(html);
+  res.writeHead(status, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Length': Buffer.byteLength(body) });
+  res.end(body);
+}
+function unauthorizedReq(req, res) {
+  // API → 401 JSON；页面 → 302 到 /login
+  const p = new URL(req.url, 'http://localhost').pathname;
+  const isApi = p.startsWith('/api/');
+  if (isApi) return sendJson(res, 401, { error: 'unauthorized', code: '40103', message: '未登录' });
+  return redirect(res, '/login?next=' + encodeURIComponent(req.url));
+}
+function uaaGuard(req, res, next) {
+  if (!UAA_ENABLED) return next();
+  const p = new URL(req.url, 'http://localhost').pathname;
+  // 公开路径（无需登录）
+  const publicPaths = ['/api/health', '/api/chat/test', '/auth/callback', '/auth/me', '/auth/logout', '/auth/backchannel-logout', '/login', '/logged-out', '/favicon.ico'];
+  if (publicPaths.includes(p)) return next();
+  // 静态资源（登录页需要的 css/js/图片）
+  if (p === '/login.css' || p.endsWith('.png') || p.endsWith('.svg') || p.endsWith('.ico') || p.endsWith('.jpg')) return next();
+  const sess = currentDTSession(req);
+  if (!sess) return unauthorizedReq(req, res);
+  req.dtSession = sess;
+  return next();
+}
+/* 探测 UAA 是否可达：不可达时给出友好提示，而不是浏览器 ERR_CONNECTION_REFUSED */
+function uaaUnavailablePage(authorizeUrl) {
+  return '<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><title>统一认证服务不可用</title>'
+    + '<style>body{font-family:"Microsoft YaHei",sans-serif;background:#f4f7fb;margin:0;display:flex;align-items:center;justify-content:center;height:100vh}'
+    + '.card{background:#fff;border-radius:14px;padding:28px 34px;box-shadow:0 10px 30px rgba(0,0,0,.08);max-width:560px}'
+    + 'h2{color:#b91c1c;margin:0 0 10px}p{color:#334155;line-height:1.7;font-size:14px}code{background:#f1f5f9;padding:1px 6px;border-radius:5px}'
+    + '</style></head><body><div class="card"><h2>统一认证服务（UAA）暂时不可用</h2>'
+    + '<p>无法连接到统一认证服务：<code>' + escHtml(UAA.cfg.issuer) + '</code></p>'
+    + '<p>请确认 UAA 服务已启动（默认 <code>cd uaa && node server.js</code>，端口 4000），然后刷新本页重试。</p>'
+    + '<p>如果 UAA 部署在其他地址，请检查数字人 <code>.env</code> 中的 <code>UAA_ISSUER</code> 配置。</p></div></body></html>';
+}
+function uaaReachable() {
+  return new Promise((resolve) => {
+    try {
+      const target = new URL(UAA.cfg.issuer + '/health');
+      const mod = target.protocol === 'https:' ? https : http;
+      const r = mod.request({ hostname: target.hostname, port: target.port || (target.protocol === 'https:' ? 443 : 80), path: target.pathname, method: 'GET', timeout: 2500, rejectUnauthorized: String(process.env.UAA_TLS_VERIFY || '0') === '1' }, (resp) => { resp.resume(); resolve(resp.statusCode >= 200 && resp.statusCode < 500); });
+      r.on('error', () => resolve(false));
+      r.on('timeout', () => { r.destroy(); resolve(false); });
+      r.end();
+    } catch (e) { resolve(false); }
+  });
+}
+async function handleUaaLogin(req, res) {
+  const u = new URL(req.url, 'http://localhost');
+  const next = u.searchParams.get('next') || '/';
+  const { authorizeUrl, state } = UAA.createAuthRequest(next, requestOrigin(req));
+  // 探测 UAA 可达性；不可达返回友好提示页
+  const ok = await uaaReachable();
+  if (!ok) return sendHtml(res, 503, uaaUnavailablePage(authorizeUrl));
+  // state 也种 cookie 以便校验（可选）
+  const ck = cookieHeader('dt_state', state, { path: '/', httpOnly: true, secure: isSecureReq(req), maxAge: 600 });
+  redirect(res, authorizeUrl, [ck]);
+}
+async function handleUaaCallback(req, res) {
+  const u = new URL(req.url, 'http://localhost');
+  const code = u.searchParams.get('code');
+  const state = u.searchParams.get('state');
+  const error = u.searchParams.get('error');
+  if (error) return sendHtml(res, 400, '<h3>登录失败</h3><p>UAA 返回错误：' + escHtml(error) + '</p>');
+  if (!code || !state) return sendHtml(res, 400, '<h3>登录失败</h3><p>缺少 code 或 state 参数。</p>');
+  const pend = UAA.pendingStates.get(state);
+  if (!pend) return sendHtml(res, 400, '<h3>登录失败</h3><p>state 无效或已过期（请重新发起登录）。</p>');
+  UAA.pendingStates.delete(state);
+  try {
+    // redirect_uri 必须与发起授权时的完全一致 → 用 pending 里存下的那次
+    const tokenSet = await UAA.exchangeCode(code, pend.code_verifier, pend.redirect_uri);
+    // 本地验签 access_token（取 payload）
+    const v = await UAA.verifyAccessToken(tokenSet.access_token);
+    if (!v.valid) return sendHtml(res, 400, '<h3>登录失败</h3><p>令牌校验失败：' + escHtml(v.error || '') + '</p>');
+    // 调 userinfo 拿用户信息（首次建档/快照）
+    let userinfo = null;
+    try {
+      const ui = await new Promise((resolve, reject) => {
+        const target = new URL(UAA.cfg.issuer + '/oauth2/userinfo');
+        const mod = target.protocol === 'https:' ? https : require('http');
+        const r = mod.request({ hostname: target.hostname, port: target.port || (target.protocol === 'https:' ? 443 : 80), path: target.pathname, method: 'GET', headers: { Authorization: 'Bearer ' + tokenSet.access_token }, rejectUnauthorized: String(process.env.UAA_TLS_VERIFY || '0') === '1' }, (resp) => {
+          let t = ''; resp.on('data', c => t += c); resp.on('end', () => { try { resolve(JSON.parse(t)); } catch (e) { resolve(null); } });
+        });
+        r.on('error', () => resolve(null)); r.end();
+      });
+      userinfo = ui;
+    } catch (e) {}
+    const sess = UAA.createSession(tokenSet, v.payload, userinfo);
+    const ck = cookieHeader(UAA.cfg.sessionCookie, sess.sid, { path: '/', httpOnly: true, secure: isSecureReq(req), maxAge: 8 * 3600 });
+    redirect(res, pend.next || '/', [ck]);
+  } catch (e) {
+    console.error('[auth/callback]', e.message);
+    return sendHtml(res, 400, '<h3>登录失败</h3><p>' + escHtml(e.message || 'token exchange failed') + '</p>');
+  }
+}
+function handleUaaMe(req, res) {
+  if (!UAA_ENABLED) return sendJson(res, 200, { authenticated: false, uaa: false });
+  const sess = currentDTSession(req);
+  if (!sess) return sendJson(res, 401, { error: 'unauthorized', authenticated: false });
+  // 个人中心地址：UAA 统一页（改资料/改密码由 UAA 负责，符合「账号数据只有一份在 UAA」）
+  const origin = requestOrigin(req);
+  const profileUrl = UAA.cfg.issuer + '/profile?next=' + encodeURIComponent(origin + '/');
+  return sendJson(res, 200, { authenticated: true, sub: sess.sub, name: sess.name, username: sess.username, roles: sess.roles, appRoles: sess.appRoles, profileUrl });
+}
+function handleUaaLogout(req, res) {
+  const sess = currentDTSession(req);
+  const ck = cookieHeader(UAA.cfg.sessionCookie, '', { path: '/', httpOnly: true, secure: isSecureReq(req), maxAge: 0 });
+  if (!sess) return redirect(res, '/logged-out', [ck]);
+  const idToken = sess.idToken;
+  UAA.revokeSession(sess.sid);
+  // 跳 UAA 登出端点（PRD 5.6：单点登出）
+  const url = idToken ? UAA.logoutUrl(idToken, UAA.cfg.postLogoutRedirect, requestOrigin(req)) : null;
+  if (url) return redirect(res, url, [ck]);
+  return redirect(res, '/logged-out', [ck]);
+}
+/* back-channel logout 回调（PRD 5.6）：校验 logout_token 后销毁本地会话 */
+function handleBackchannelLogout(req, res) {
+  let raw = '';
+  req.on('data', (c) => { raw += c; if (raw.length > 10000) { req.destroy(); } });
+  req.on('end', async () => {
+    try {
+      let body = {};
+      if (String(req.headers['content-type'] || '').includes('json')) { try { body = JSON.parse(raw); } catch (e) {} }
+      else { new URLSearchParams(raw).forEach((v, k) => { body[k] = v; }); }
+      const lt = body.logout_token;
+      if (!lt) return sendJson(res, 400, { error: 'invalid_request' });
+      const v = await UAA.verifyAccessToken(lt);
+      if (!v.valid) return sendJson(res, 400, { error: 'invalid_token' });
+      const p = v.payload;
+      const hasEvent = p.events && Object.keys(p.events).some(k => k.indexOf('backchannel-logout') >= 0);
+      if (!hasEvent && !p['http://schemas.openid.net/event/backchannel-logout']) return sendJson(res, 400, { error: 'invalid_request' });
+      if (p.aud !== UAA.cfg.clientId) return sendJson(res, 400, { error: 'invalid_token' });
+      const now = Math.floor(Date.now() / 1000);
+      if (!p.iat || Math.abs(now - p.iat) > 300) return sendJson(res, 400, { error: 'invalid_token' });
+      UAA.revokeSessionsBySub(p.sub);
+      return sendJson(res, 200, { ok: true });
+    } catch (e) { return sendJson(res, 400, { error: 'invalid_request' }); }
+  });
+}
+function escHtml(s) { return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
+
+/* 登录提示页（退出后） */
+function loggedOutPage() {
+  return '<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><title>已退出</title>'
+    + '<style>body{font-family:sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;background:#f4f7fb}</style></head>'
+    + '<body><div style="text-align:center;background:#fff;padding:30px 40px;border-radius:14px;box-shadow:0 10px 30px rgba(0,0,0,.08)">'
+    + '<h2>已退出登录</h2><p style="color:#64748b">您可以关闭此页面，或 <a href="/login">重新登录</a></p></div></body></html>';
+}
+/* 登录引导页（未登录时 302 到 UAA） */
+function loginLandingAuto() {
+  // 直接 302 到 /login 由 /login 跳 UAA；简单返回
+  return '<!DOCTYPE html><html><head><meta charset="UTF-8"><title>正在跳转登录…</title></head><body><script>location.href="/login";</script>正在跳转…</body></html>';
+}
+
 /* ---------------- 应用请求处理（HTTP / HTTPS 共用） ---------------- */
 function handleRequest(req, res) {
   const url = new URL(req.url, 'http://localhost');
   const p = url.pathname;
 
+  /* ---- UAA 认证相关路由（始终允许，不受登录拦截） ---- */
+  if (UAA_ENABLED) {
+    if (p === '/login' && req.method === 'GET') return handleUaaLogin(req, res);
+    if (p === '/auth/callback' && req.method === 'GET') return handleUaaCallback(req, res);
+    if (p === '/auth/me' && req.method === 'GET') return handleUaaMe(req, res);
+    if (p === '/auth/logout') return handleUaaLogout(req, res);
+    if (p === '/auth/backchannel-logout' && req.method === 'POST') return handleBackchannelLogout(req, res);
+    if (p === '/logged-out') return sendHtml(res, 200, loggedOutPage());
+    if (p === '/login.css') return sendCssFromDisk(res);
+  }
+
+  /* ---- 登录拦截（除公开路径外） ---- */
+  if (UAA_ENABLED) {
+    const ok = uaaGuard(req, res, () => {
+      if (p === '/api/health') return handleHealth(res);
+      if (p === '/api/chat') return handleChat(req, res);
+      if (p === '/api/chat/test') return handleHealth(res);
+      if (req.method === 'GET' || req.method === 'HEAD') return serveStatic(req, res);
+      return sendJson(res, 405, { error: 'Method Not Allowed' });
+    });
+    return ok;
+  }
+
   if (p === '/api/health') return handleHealth(res);
   if (p === '/api/chat') return handleChat(req, res);
-  if (p === '/api/chat/test') return handleHealth(res);   // 兼容旧的"测试连接"
+  if (p === '/api/chat/test') return handleHealth(res);
 
   if (req.method === 'GET' || req.method === 'HEAD') return serveStatic(req, res);
   return sendJson(res, 405, { error: 'Method Not Allowed' });
+}
+function sendCssFromDisk(res) {
+  const file = path.join(PUBLIC_DIR, 'login.css');
+  fs.readFile(file, (err, buf) => {
+    if (err) { res.writeHead(404); return res.end(); }
+    res.writeHead(200, { 'Content-Type': 'text/css; charset=utf-8', 'Content-Length': buf.length });
+    res.end(buf);
+  });
 }
 
 /* ---------------- 选择 HTTPS 或 HTTP ---------------- */
@@ -303,6 +535,7 @@ function onListenError(err) {
 server.on('error', onListenError);
 
 const proto = useHttps ? 'https' : 'http';
+server.on('error', onListenError);
 server.listen(PORT, HOST, () => {
   console.log('====================================================');
   console.log(' 高血压模拟病人数字人智能体 · 服务已启动');
